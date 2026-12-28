@@ -37,8 +37,10 @@
 #include <86box/ibm_5161.h>
 #include <86box/nvr.h>
 #include <86box/port_6x.h>
+#include <86box/port_92.h>
 #define USE_SIO_DETECT
 #include <86box/sio.h>
+#include <86box/lpt.h>
 #include <86box/serial.h>
 #include <86box/video.h>
 #include <86box/vid_cga.h>
@@ -923,6 +925,128 @@ machine_at_neat_ami_init(const machine_t *model)
         device_add(&fdc_at_device);
 
     device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
+
+    return ret;
+}
+
+static const device_config_t dells220_config[] = {
+    // clang-format off
+    {
+        .name           = "bios",
+        .description    = "BIOS Version",
+        .type           = CONFIG_BIOS,
+        .default_string = "dells220",
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = {
+            {
+                .name          = "Phoenix 80286 ROM BIOS PLUS - Version 3.10 20 (Split System + VGA)",
+                .internal_name = "dells220",
+                .bios_type     = BIOS_NORMAL,
+                .files_no      = 3,
+                .local         = 0,
+                .size          = 65536,
+                .files         = {
+                    "roms/machines/dells220/DellSystem220_BIOS_3.10_20_Even.bin",
+                    "roms/machines/dells220/DellSystem220_BIOS_3.10_20_Odd.bin",
+                    "roms/machines/dells220/DELLVIDB.VBI",
+                    ""
+                }
+            },
+            {
+                .name          = "Phoenix 80286 ROM BIOS PLUS - Version 3.10 20 (27C512 20730/20731)",
+                .internal_name = "dells220_27c512",
+                .bios_type     = BIOS_NORMAL,
+                .files_no      = 2,
+                .local         = 1,
+                .size          = 131072,
+                .files         = {
+                    "roms/machines/dells220/20730.bin",
+                    "roms/machines/dells220/20731.bin",
+                    ""
+                }
+            },
+            { .files_no = 0 }
+        }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+    // clang-format on
+};
+
+const device_t dells220_device = {
+    .name          = "Dell System 220",
+    .internal_name = "dells220",
+    .flags         = 0,
+    .local         = 0,
+    .init          = NULL,
+    .close         = NULL,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = dells220_config
+};
+
+int
+machine_at_dells220_init(const machine_t *model)
+{
+    int             ret = 0;
+    uint32_t        bios_local;
+    const char     *bios_id;
+    const char     *fn[3] = { NULL, NULL, NULL };
+    chips_441_rom_t vga_rom;
+
+    /* No ROMs available. */
+    if (!device_available(model->device))
+        return ret;
+
+    device_context(model->device);
+    bios_id    = device_get_config_bios("bios");
+    bios_local = device_get_bios_local(model->device, bios_id);
+    fn[0]      = device_get_bios_file(model->device, bios_id, 0);
+    fn[1]      = device_get_bios_file(model->device, bios_id, 1);
+    fn[2]      = bios_local ? NULL : device_get_bios_file(model->device, bios_id, 2);
+
+    /* Automatic fallback if only the alternate ROM dump format is installed. */
+    if (!rom_present(fn[0]) || !rom_present(fn[1]) || (!bios_local && !rom_present(fn[2]))) {
+        bios_id    = bios_local ? "dells220" : "dells220_27c512";
+        bios_local = device_get_bios_local(model->device, bios_id);
+        fn[0]      = device_get_bios_file(model->device, bios_id, 0);
+        fn[1]      = device_get_bios_file(model->device, bios_id, 1);
+        fn[2]      = bios_local ? NULL : device_get_bios_file(model->device, bios_id, 2);
+    }
+
+    ret = bios_load_interleaved(fn[0], fn[1], 0x000f0000, 65536, bios_local ? 0x8000 : 0);
+    device_context_restore();
+
+    if (bios_only || !ret)
+        return ret;
+
+    machine_at_common_init(model);
+    machine_at_add_kbc(model);
+
+    device_add(&neat_dell220_device);
+    device_add(&port_92_inv_device);
+
+    if (hdc_current[0] == HDC_INTERNAL)
+        device_add(&ide_isa_device);
+
+    if (fdc_current[0] == FDC_INTERNAL)
+        device_add(&fdc_at_device);
+
+    /* Onboard Chips & Technologies P82C605 (2x 16450 UART + 1x parallel port). */
+    device_add_inst(&ns16450_device, 1);
+    device_add_inst(&ns16450_device, 2);
+    device_add_inst(&lpt_port_device, 1);
+
+    if (gfxcard[0] == VID_INTERNAL) {
+        vga_rom.interleaved = (int) bios_local;
+        vga_rom.fn0         = bios_local ? fn[0] : fn[2];
+        vga_rom.fn1         = bios_local ? fn[1] : NULL;
+        device_add_linked(&chips_82c441_dell220_device, &vga_rom);
+    }
 
     return ret;
 }

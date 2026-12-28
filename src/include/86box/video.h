@@ -464,8 +464,15 @@ extern const device_t ati28800_wonderxl24_device;
 extern const device_t bochs_svga_device;
 
 /* Chips & Technologies */
+typedef struct chips_441_rom_t {
+    int         interleaved;
+    const char *fn0;
+    const char *fn1;
+} chips_441_rom_t;
+
 extern const device_t chips_69000_device;
 extern const device_t chips_69000_onboard_device;
+extern const device_t chips_82c441_dell220_device;
 extern const device_t chips_82c450_device;
 extern const device_t chips_82c451_device;
 extern const device_t chips_82c452_device;

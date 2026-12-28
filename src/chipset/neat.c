@@ -216,6 +216,9 @@
 #define MEM_FMASK_EMS       0x08
 #define MEM_FMASK_SHADOW    0x07
 
+#define NEAT_FLAG_SX        0x01
+#define NEAT_FLAG_DELL220   0x02
+
 typedef struct ram_page_t {
     int8_t        enabled;              /* 1=ENABLED */
     char          pad;
@@ -229,6 +232,13 @@ typedef struct neat_t {
     uint8_t       regs[128];           /* all the CS8221 registers */
     uint8_t       indx;                /* programmed index into registers */
     uint8_t       sx;
+    uint8_t       dell220;
+
+    int           slow_cpu;
+    uint8_t       phys_rb6;
+    uint8_t       phys_rb8;
+    uint16_t      phys_bank_kb[4];
+    uint32_t      phys_total_kb;
 
     uint16_t      ems_base;            /* configured base address */
     uint32_t      ems_frame;           /* configured frame address */
@@ -276,6 +286,127 @@ neat_log(const char *fmt, ...)
 #    define neat_log(fmt, ...)
 #endif
 
+static uint32_t
+neat_translate_dram_addr(const neat_t *dev, uint32_t addr)
+{
+    const uint8_t rtype01 = (dev->regs[REG_RB6] & RB6_RTYPE) >> RTYPE_SH;
+    const int     two01   = !!(dev->regs[REG_RB6] & RB6_BANKS);
+    const uint8_t rtype23 = (dev->regs[REG_RB8] & RB8_RTYPE) >> RB8_RTYPE_SH;
+    const int     two23   = !!(dev->regs[REG_RB8] & RB8_BANKS);
+    uint16_t      cfg0_kb = 0;
+    uint16_t      cfg1_kb = 0;
+    uint16_t      cfg2_kb = 0;
+    uint16_t      cfg3_kb = 0;
+    uint16_t      cfg_kb;
+    uint16_t      pkb;
+    uint32_t      size01;
+    uint32_t      size23;
+    uint32_t      phys_size01;
+    uint32_t      boff;
+    int           b;
+
+    switch (rtype01) {
+        case RTYPE_MIXED:
+            cfg0_kb = 512;
+            cfg1_kb = two01 ? 128 : 0;
+            break;
+        case RTYPE_256K:
+            cfg0_kb = 512;
+            cfg1_kb = two01 ? 512 : 0;
+            break;
+        case RTYPE_1M:
+            cfg0_kb = 2048;
+            cfg1_kb = two01 ? 2048 : 0;
+            break;
+        default:
+            break;
+    }
+
+    switch (rtype23) {
+        case RTYPE_MIXED:
+            cfg2_kb = 128;
+            cfg3_kb = two23 ? 128 : 0;
+            break;
+        case RTYPE_256K:
+            cfg2_kb = 512;
+            cfg3_kb = two23 ? 512 : 0;
+            break;
+        case RTYPE_1M:
+            cfg2_kb = 2048;
+            cfg3_kb = two23 ? 2048 : 0;
+            break;
+        default:
+            break;
+    }
+
+    size01 = ((uint32_t) cfg0_kb + cfg1_kb) << 10;
+    size23 = ((uint32_t) cfg2_kb + cfg3_kb) << 10;
+
+    if (addr >= (size01 + size23))
+        return 0xffffffffU;
+
+    if (addr < size01) {
+        if (rtype01 == RTYPE_MIXED) {
+            if (addr < (512U << 10)) {
+                b    = 0;
+                boff = addr;
+            } else {
+                b    = 1;
+                boff = addr - (512U << 10);
+            }
+        } else if (two01) {
+            b    = (addr >> 10) & 1;
+            boff = ((addr >> 1) & ~0x3ffU) | (addr & 0x3ffU);
+        } else {
+            b    = 0;
+            boff = addr;
+        }
+        cfg_kb = (b == 0) ? cfg0_kb : cfg1_kb;
+    } else {
+        const uint32_t daddr = addr - size01;
+
+        if (two23) {
+            b    = 2 + ((daddr >> 10) & 1);
+            boff = ((daddr >> 1) & ~0x3ffU) | (daddr & 0x3ffU);
+        } else {
+            b    = 2;
+            boff = daddr;
+        }
+        cfg_kb = (b == 2) ? cfg2_kb : cfg3_kb;
+    }
+
+    pkb = dev->phys_bank_kb[b];
+    if ((pkb == 0) || ((cfg_kb == 128) && (pkb != 128)))
+        return 0xffffffffU;
+
+    /* 1M-bit row/column MA9 multiplex drops bank-offset bits 18 and 19 on 256K-bit SIMMs. */
+    if ((cfg_kb == 2048) && (pkb == 512))
+        boff = (boff & 0x3ffffU) | ((boff >> 2) & 0x40000U);
+
+    if (boff >= ((uint32_t) pkb << 10))
+        boff &= ((uint32_t) pkb << 10) - 1;
+
+    phys_size01 = ((uint32_t) dev->phys_bank_kb[0] + dev->phys_bank_kb[1]) << 10;
+    if (b < 2) {
+        if (dev->phys_bank_kb[1] == 0)
+            return boff;
+        if (dev->phys_bank_kb[1] == 128)
+            return (b == 0) ? boff : ((512U << 10) + boff);
+        return ((boff & ~0x3ffU) << 1) | ((uint32_t) b << 10) | (boff & 0x3ffU);
+    }
+
+    if (dev->phys_bank_kb[3] == 0)
+        return phys_size01 + boff;
+    return phys_size01 + (((boff & ~0x3ffU) << 1) | ((uint32_t) (b - 2) << 10) | (boff & 0x3ffU));
+}
+
+static inline int
+neat_banks_match_phys(const neat_t *dev)
+{
+    return ((dev->regs[REG_RB6] & RB6_MASK) == dev->phys_rb6) &&
+           ((dev->regs[REG_RB8] & (RB8_RTYPE | RB8_BANKS)) == (dev->phys_rb8 & (RB8_RTYPE | RB8_BANKS)));
+}
+
 static uint8_t
 neat_read_ram(uint32_t addr, void *priv)
 {
@@ -283,6 +414,17 @@ neat_read_ram(uint32_t addr, void *priv)
 
     if (dev->regs[REG_RB7] & RB7_EMSEN)
         addr += (dev->ems_size << 10);
+
+    if (dev->dell220) {
+        if (!neat_banks_match_phys(dev)) {
+            addr = neat_translate_dram_addr(dev, addr);
+            if (addr >= (dev->phys_total_kb << 10))
+                return 0xff;
+            return ram[addr];
+        }
+        if (addr >= (dev->phys_total_kb << 10))
+            return 0xff;
+    }
 
     if (cpu_use_exec)
         addreadlookup(mem_logical_addr, addr);
@@ -298,6 +440,17 @@ neat_read_ramw(uint32_t addr, void *priv)
     if (dev->regs[REG_RB7] & RB7_EMSEN)
         addr += (dev->ems_size << 10);
 
+    if (dev->dell220) {
+        if (!neat_banks_match_phys(dev)) {
+            addr = neat_translate_dram_addr(dev, addr);
+            if (addr >= (dev->phys_total_kb << 10))
+                return 0xffff;
+            return *(uint16_t *) &ram[addr];
+        }
+        if (addr >= (dev->phys_total_kb << 10))
+            return 0xffff;
+    }
+
     if (cpu_use_exec)
         addreadlookup(mem_logical_addr, addr);
 
@@ -311,6 +464,18 @@ neat_write_ram(uint32_t addr, uint8_t val, void *priv)
 
     if (dev->regs[REG_RB7] & RB7_EMSEN)
         addr += (dev->ems_size << 10);
+
+    if (dev->dell220) {
+        if (!neat_banks_match_phys(dev)) {
+            addr = neat_translate_dram_addr(dev, addr);
+            if (addr >= (dev->phys_total_kb << 10))
+                return;
+            mem_write_ramb_page(addr, val, &pages[addr >> 12]);
+            return;
+        }
+        if (addr >= (dev->phys_total_kb << 10))
+            return;
+    }
 
     if (cpu_use_exec) {
         addwritelookup(mem_logical_addr, addr);
@@ -326,6 +491,18 @@ neat_write_ramw(uint32_t addr, uint16_t val, void *priv)
 
     if (dev->regs[REG_RB7] & RB7_EMSEN)
         addr += (dev->ems_size << 10);
+
+    if (dev->dell220) {
+        if (!neat_banks_match_phys(dev)) {
+            addr = neat_translate_dram_addr(dev, addr);
+            if (addr >= (dev->phys_total_kb << 10))
+                return;
+            mem_write_ramw_page(addr, val, &pages[addr >> 12]);
+            return;
+        }
+        if (addr >= (dev->phys_total_kb << 10))
+            return;
+    }
 
     if (cpu_use_exec) {
         addwritelookup(mem_logical_addr, addr);
@@ -665,6 +842,8 @@ remap_update_states(neat_t *dev, uint8_t flag)
 static void
 remap_update(neat_t *dev, uint8_t val)
 {
+    const uint32_t eff_mem_kb = dev->dell220 ? dev->phys_total_kb : mem_size;
+
     if (dev->regs[REG_RB7] & RB7_UMAREL) {
         mem_remap_top_ex_nomid(0, (dev->remap_base >= 1024) ? dev->remap_base : 1024);
 
@@ -673,9 +852,9 @@ remap_update(neat_t *dev, uint8_t val)
     }
 
     if (val & RB7_EMSEN)
-        dev->remap_base = mem_size - dev->ems_size;
+        dev->remap_base = (eff_mem_kb > dev->ems_size) ? (eff_mem_kb - dev->ems_size) : 0;
     else
-        dev->remap_base = mem_size;
+        dev->remap_base = eff_mem_kb;
     neat_log("Total contiguous memory now: %i kB\n", dev->remap_base);
 
     if (dev->remap_base >= 640)
@@ -726,6 +905,8 @@ neat_write(uint16_t port, uint8_t val, void *priv)
                 case REG_RA0:
                     val &= mask;
                     *reg = (*reg & ~mask) | val | (RA0_REV_ID << RA0_REV_SH);
+                    if (dev->dell220)
+                        cpu_dynamic_switch((val & RA0_PROCCLK) ? cpu : dev->slow_cpu);
                     if ((xval & 0x20) && (val & 0x20))
                         outb(0x64, 0xfe);
 #if defined(ENABLE_NEAT_LOG) && (ENABLE_NEAT_LOG == 2)
@@ -825,6 +1006,8 @@ neat_write(uint16_t port, uint8_t val, void *priv)
                 case REG_RB6:
                     val &= mask;
                     *reg = (*reg & ~mask) | val;
+                    if (dev->dell220)
+                        flushmmucache();
 #if defined(ENABLE_NEAT_LOG) && (ENABLE_NEAT_LOG == 2)
                     neat_log("NEAT: RB6=%02x(%02x)\n", val, *reg);
 #endif
@@ -852,6 +1035,8 @@ neat_write(uint16_t port, uint8_t val, void *priv)
                 case REG_RB8:
                     val &= mask;
                     *reg = (*reg & ~mask) | val;
+                    if (dev->dell220)
+                        flushmmucache();
 #if defined(ENABLE_NEAT_LOG) && (ENABLE_NEAT_LOG == 2)
                     neat_log("NEAT: RB8=%02x(%02x)\n", val, *reg);
 #endif
@@ -940,12 +1125,16 @@ neat_write(uint16_t port, uint8_t val, void *priv)
                             break;
                     }
 
-                    if (mem_size < 1024)
-                        /* No RAM left for EMS at all. */
-                        dev->ems_size = 0;
-                    else if (mem_size < (dev->ems_size + 1024))
-                        /* Limit EMS size to the entirety of the remaining extended memory. */
-                        dev->ems_size = mem_size - 1024;
+                    {
+                        const uint32_t eff_mem_kb = dev->dell220 ? dev->phys_total_kb : mem_size;
+
+                        if (eff_mem_kb < 1024)
+                            /* No RAM left for EMS at all. */
+                            dev->ems_size = 0;
+                        else if (eff_mem_kb < (dev->ems_size + 1024))
+                            /* Limit EMS size to the entirety of the remaining extended memory. */
+                            dev->ems_size = eff_mem_kb - 1024;
+                    }
 
                     if (dev->regs[REG_RB7] & RB7_EMSEN) {
                         remap_update(dev, dev->regs[REG_RB7]);
@@ -954,9 +1143,12 @@ neat_write(uint16_t port, uint8_t val, void *priv)
                                  dev->ems_size);
                     }
 
-                    /* GA20 control: 0 (the default) passes CPU A20 through, so the
-                       keyboard controller and port 92h gate it; 1 forces A20 low. */
-                    mem_a20_inhibit = !!(val & RB12_GA20);
+                    /* GA20 control: on 82C212 Rev B (checked via RB0_REV by Dell BIOS),
+                       bit 1 = 1 passes CPU A20 through; legacy Rev 0 BIOSes leave bit 1 = 0. */
+                    if (dev->dell220)
+                        mem_a20_inhibit = !(val & RB12_GA20);
+                    else
+                        mem_a20_inhibit = !!(val & RB12_GA20);
                     mem_a20_recalc();
                     flushmmucache();
                     break;
@@ -1021,9 +1213,61 @@ neat_init(UNUSED(const device_t *info))
     /* Create an instance. */
     dev = (neat_t *) calloc(1, sizeof(neat_t));
 
-    dev->sx = info->local;
+    dev->sx       = !!(info->local & NEAT_FLAG_SX);
+    dev->dell220  = !!(info->local & NEAT_FLAG_DELL220);
+    dev->slow_cpu = cpu;
+    if ((cpu_f != NULL) && (cpu_f->cpus != NULL)) {
+        for (int c = 0; cpu_f->cpus[c].cpu_type != 0; c++) {
+            if (cpu_f->cpus[c].rspeed == 8000000) {
+                dev->slow_cpu = c;
+                break;
+            }
+        }
+    }
 
-    if (mem_size > 1024) {
+    dev->phys_total_kb = mem_size;
+    if (dev->dell220) {
+        if (mem_size >= 8192) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 2048;
+            dev->phys_bank_kb[2] = dev->phys_bank_kb[3] = 2048;
+            dev->phys_total_kb   = 8192;
+        } else if (mem_size >= 6144) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 2048;
+            dev->phys_bank_kb[2] = 2048;
+            dev->phys_total_kb   = 6144;
+        } else if (mem_size >= 5120) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 512;
+            dev->phys_bank_kb[2] = dev->phys_bank_kb[3] = 2048;
+            dev->phys_total_kb   = 5120;
+        } else if (mem_size >= 4096) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 2048;
+            dev->phys_total_kb   = 4096;
+        } else if (mem_size >= 3072) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 512;
+            dev->phys_bank_kb[2] = 2048;
+            dev->phys_total_kb   = 3072;
+        } else if (mem_size >= 2048) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 512;
+            dev->phys_bank_kb[2] = dev->phys_bank_kb[3] = 512;
+            dev->phys_total_kb   = 2048;
+        } else if (mem_size >= 1536) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 512;
+            dev->phys_bank_kb[2] = 512;
+            dev->phys_total_kb   = 1536;
+        } else if (mem_size >= 1024) {
+            dev->phys_bank_kb[0] = dev->phys_bank_kb[1] = 512;
+            dev->phys_total_kb   = 1024;
+        } else if (mem_size == 640) {
+            dev->phys_bank_kb[0] = 512;
+            dev->phys_bank_kb[1] = 128;
+            dev->phys_total_kb   = 640;
+        } else {
+            dev->phys_bank_kb[0] = 512;
+            dev->phys_total_kb   = 512;
+        }
+    }
+
+    if (dev->phys_total_kb > 1024) {
         mem_mapping_set_handler(&ram_high_mapping, neat_read_ram, neat_read_ramw, NULL,
                                 neat_write_ram, neat_write_ramw, NULL);
         mem_mapping_set_p(&ram_high_mapping, dev);
@@ -1039,8 +1283,8 @@ neat_init(UNUSED(const device_t *info))
 
     ems_update_virt_base(dev);
 
-    dev->ems_pages  = (mem_size << 10) / EMS_PGSIZE;
-    dev->remap_base = mem_size;
+    dev->ems_pages  = (dev->phys_total_kb << 10) / EMS_PGSIZE;
+    dev->remap_base = dev->phys_total_kb;
 
     mem_mapping_disable(&ram_mid_mapping);
 
@@ -1093,6 +1337,8 @@ neat_init(UNUSED(const device_t *info))
     for (uint8_t i = REG_RA0; i <= REG_RB12; i++) {
         dev->indx = i;
         uint8_t def = defaults[dev->sx][i & REG_MASK];
+        if ((i == REG_RA0) && dev->dell220)
+            def |= RA0_PROCCLK;
         if ((i == REG_RA2) && (fpu_type == FPU_387))
             def |= RA2_387SX;
         neat_write(0x0023, def, dev);
@@ -1105,7 +1351,7 @@ neat_init(UNUSED(const device_t *info))
      * TODO: We might also want to set 'valid' waitstate
      *       bits, based on our cpu speed.
      */
-    switch (mem_size) {
+    switch (dev->phys_total_kb) {
         case 512: /* 512KB */
             /* 256K, 0, 0, 0 */
             dev->regs[REG_RB6] &= ~RB6_BANKS;               /* one bank */
@@ -1228,8 +1474,11 @@ neat_init(UNUSED(const device_t *info))
         default:
             neat_log("NEAT: **INVALID DRAM SIZE %iKB !**\n", mem_size);
     }
+    dev->phys_rb6 = dev->regs[REG_RB6] & RB6_MASK;
+    dev->phys_rb8 = dev->regs[REG_RB8] & RB8_MASK;
+
     if (dram_mode > 0) {
-        neat_log("NEAT: using DRAM mode #%i (mem=%iKB)\n", dram_mode, mem_size);
+        neat_log("NEAT: using DRAM mode #%i (mem=%iKB)\n", dram_mode, dev->phys_total_kb);
     }
 
     /* Set up an I/O handler for the chipset. */
@@ -1253,11 +1502,25 @@ const device_t neat_device = {
     .config        = NULL
 };
 
+const device_t neat_dell220_device = {
+    .name          = "C&T CS8221 (NEAT - Dell System 220)",
+    .internal_name = "neat_dell220",
+    .flags         = 0,
+    .local         = NEAT_FLAG_DELL220,
+    .init          = neat_init,
+    .close         = neat_close,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
 const device_t neat_sx_device = {
     .name          = "C&T CS8281 (NEATsx)",
     .internal_name = "neat_sx",
     .flags         = 0,
-    .local         = 1,
+    .local         = NEAT_FLAG_SX,
     .init          = neat_init,
     .close         = neat_close,
     .reset         = NULL,

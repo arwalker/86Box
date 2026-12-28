@@ -633,6 +633,10 @@ extern int             machine_at_tg286m_init(const machine_t *);
 extern int             machine_at_px286_init(const machine_t *);
 extern int             machine_at_ataripc4_init(const machine_t *);
 extern int             machine_at_neat_ami_init(const machine_t *);
+#ifdef EMU_DEVICE_H
+extern const device_t  dells220_device;
+#endif
+extern int             machine_at_dells220_init(const machine_t *);
 extern int             machine_at_3302_init(const machine_t *);
 extern int             machine_at_n8810m30_init(const machine_t *);
 
