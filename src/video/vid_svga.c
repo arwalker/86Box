@@ -1083,8 +1083,9 @@ svga_recalctimings(svga_t *svga)
 
     svga->multiplier = 1.0;
 
-    svga->hsync_ext  = 0;
-    svga->hblank_ext = 0;
+    svga->hsync_ext            = 0;
+    svga->hblank_ext           = 0;
+    svga->force_shifter_bypass = 0;
 
     if (svga->recalctimings_ex)
         svga->recalctimings_ex(svga);
@@ -1475,7 +1476,6 @@ svga_recalctimings(svga_t *svga)
     if (enable_overscan && (svga->monitor->mon_overscan_x != old_monitor_overscan_x || svga->monitor->mon_overscan_y != old_monitor_overscan_y))
         video_force_resize_set_monitor(1, svga->monitor);
 
-    svga->force_shifter_bypass = 0;
     /* A double-scanned low resolution mode (320 pixels on 400 or more lines,
        or 400 on 600 scanned twice: the 320x200, 320x240 and 400x300 VESA
        modes of the Mach64 BIOSes) is drawn twice as wide, keeping 4:3. */
