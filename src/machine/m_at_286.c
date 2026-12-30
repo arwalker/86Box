@@ -1044,12 +1044,12 @@ machine_at_dells220_init(const machine_t *model)
      * Balance the +1 delta inside POST's checksummed F000:6000-FFFF range at
      * unused even-byte padding F000:BA7A (0xFF -> 0xFE).
      */
-    if (bios_speed_fix && (biosrom != NULL) &&
-        (biosrom[0x6f34] == 0xa8) && (biosrom[0x6f35] == 0x10) &&
-        (biosrom[0x6f36] == 0x74) && (biosrom[0x6f37] == 0x15) &&
-        (biosrom[0xba7a] == 0xff)) {
-        biosrom[0x6f36] = 0x75;
-        biosrom[0xba7a] = 0xfe;
+    if (bios_speed_fix && (rom != NULL) &&
+        (rom[0x6f34] == 0xa8) && (rom[0x6f35] == 0x10) &&
+        (rom[0x6f36] == 0x74) && (rom[0x6f37] == 0x15) &&
+        (rom[0xba7a] == 0xff)) {
+        rom[0x6f36] = 0x75;
+        rom[0xba7a] = 0xfe;
     }
 
     machine_at_common_init(model);
