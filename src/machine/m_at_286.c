@@ -971,6 +971,17 @@ static const device_config_t dells220_config[] = {
             { .files_no = 0 }
         }
     },
+    {
+        .name           = "bios_speed_fix",
+        .description    = "BIOS Setup 8 MHz boot speed fix (patch F000:6F36)",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 1,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
     { .name = "", .description = "", .type = CONFIG_END }
     // clang-format on
 };
@@ -993,6 +1004,7 @@ int
 machine_at_dells220_init(const machine_t *model)
 {
     int             ret = 0;
+    int             bios_speed_fix;
     uint32_t        bios_local;
     const char     *bios_id;
     const char     *fn[3] = { NULL, NULL, NULL };
@@ -1003,11 +1015,12 @@ machine_at_dells220_init(const machine_t *model)
         return ret;
 
     device_context(model->device);
-    bios_id    = device_get_config_bios("bios");
-    bios_local = device_get_bios_local(model->device, bios_id);
-    fn[0]      = device_get_bios_file(model->device, bios_id, 0);
-    fn[1]      = device_get_bios_file(model->device, bios_id, 1);
-    fn[2]      = bios_local ? NULL : device_get_bios_file(model->device, bios_id, 2);
+    bios_speed_fix = device_get_config_int("bios_speed_fix");
+    bios_id        = device_get_config_bios("bios");
+    bios_local     = device_get_bios_local(model->device, bios_id);
+    fn[0]          = device_get_bios_file(model->device, bios_id, 0);
+    fn[1]          = device_get_bios_file(model->device, bios_id, 1);
+    fn[2]          = bios_local ? NULL : device_get_bios_file(model->device, bios_id, 2);
 
     /* Automatic fallback if only the alternate ROM dump format is installed. */
     if (!rom_present(fn[0]) || !rom_present(fn[1]) || (!bios_local && !rom_present(fn[2]))) {
@@ -1023,6 +1036,21 @@ machine_at_dells220_init(const machine_t *model)
 
     if (bios_only || !ret)
         return ret;
+
+    /*
+     * Dell System 220 BIOS 3.10 20 (03/10/89) has an inverted jump at F000:6F36
+     * (74 15 = JZ 6F4D above dead original 75 0E = JNZ 6F4D at F000:6F3D) that
+     * reverses CMOS 0x40 bit 4 (0 = 20.0 MHz, 1 = 8.0 MHz) during POST.
+     * Balance the +1 delta inside POST's checksummed F000:6000-FFFF range at
+     * unused even-byte padding F000:BA7A (0xFF -> 0xFE).
+     */
+    if (bios_speed_fix && (biosrom != NULL) &&
+        (biosrom[0x6f34] == 0xa8) && (biosrom[0x6f35] == 0x10) &&
+        (biosrom[0x6f36] == 0x74) && (biosrom[0x6f37] == 0x15) &&
+        (biosrom[0xba7a] == 0xff)) {
+        biosrom[0x6f36] = 0x75;
+        biosrom[0xba7a] = 0xfe;
+    }
 
     machine_at_common_init(model);
     machine_at_add_kbc(model);

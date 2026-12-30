@@ -1126,8 +1126,11 @@ svga_recalctimings(svga_t *svga)
         uint32_t dot = svga->hblankstart;
         uint32_t adj_dot = svga->hblankstart;
         /* Verified with both the Voodoo 3 and the S3 cards: compare 7 bits if bit 7 is set,
-           otherwise compare 6 bits. */
-        const uint32_t eff_mask = ((uint32_t) svga->hblank_end_val & ~0x0000003f) ? ((uint32_t) svga->hblank_end_mask) : 0x0000003f;
+           otherwise compare 6 bits (or narrower if the card has a 5-bit EGA-derived mask). */
+        const uint32_t eff_mask = (((uint32_t) svga->hblank_end_val & ~0x0000003f) ||
+                                   ((uint32_t) svga->hblank_end_mask < 0x0000003f))
+                                  ? ((uint32_t) svga->hblank_end_mask)
+                                  : 0x0000003f;
         svga->hblank_sub = 0;
 
         svga_log("HDISP=%d, CRTC1+1=%d, Blank: %04i-%04i, Total: %04i, "

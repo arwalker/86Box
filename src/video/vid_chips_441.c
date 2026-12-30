@@ -59,6 +59,26 @@ chips_441_recalctimings(svga_t *svga)
     const int          graphics = (svga->gdcreg[6] & 1) || (svga->attrregs[0x10] & 1);
 
     /*
+     * The P82C441 CRTC retains the EGA / 82C435 counter architecture:
+     *  - Horizontal Total is CR00 + 2 (not IBM VGA's CR00 + 5).
+     *  - Horizontal Blanking End is a 5-bit comparator in CR03[4:0] (CR05 bit 7
+     *    is not hblank_end bit 5). In 40-column dot-divided modes (SR01 bit 3),
+     *    the VPT programs undivided LSBs in CR03, so bypass hblank_sub shifting.
+     *  - Vertical counters are 9-bit (CR07 bits 5-7 are not 10th-bit overflow
+     *    bits; Mode 12h clamps CR06=0xFF, CR07=0x1F to 511) with CR06 + 1 total.
+     */
+    svga->htotal          = svga->crtc[0] + 2;
+    svga->hblank_end_val  = svga->crtc[3] & 0x1f;
+    svga->hblank_end_mask = 0x0000001f;
+    svga->hoverride       = !!(svga->seqregs[1] & 0x08);
+
+    svga->vtotal      = (svga->crtc[6] | ((svga->crtc[7] & 0x01) << 8)) + 1;
+    svga->dispend     = (svga->crtc[0x12] | ((svga->crtc[7] & 0x02) << 7)) + 1;
+    svga->vsyncstart  = (svga->crtc[0x10] | ((svga->crtc[7] & 0x04) << 6)) + 1;
+    svga->split       = (svga->crtc[0x18] | ((svga->crtc[7] & 0x10) << 4)) + 1;
+    svga->vblankstart = (svga->crtc[0x15] | ((svga->crtc[7] & 0x08) << 5)) + 1;
+
+    /*
      * On the first-generation 82C441, Mode 13h sets GDC Mode (3CE/05h) to 0x30
      * rather than IBM's 0x40 and enables 256-color scanout via extended GDC
      * register 3CE/F7h = 0xFF (0x20 in planar/text modes). Unless overridden by

@@ -879,6 +879,40 @@ remap_update(neat_t *dev, uint8_t val)
 }
 
 static void
+neat_update_clocks(const neat_t *dev)
+{
+    uint32_t bclk;
+
+    if (!dev->dell220)
+        return;
+
+    cpu_dynamic_switch((dev->regs[REG_RA0] & RA0_PROCCLK) ? cpu : dev->slow_cpu);
+    cpu_busspeed = cpu_s->rspeed;
+
+    if (dev->regs[REG_RA0] & RA0_PROCCLK)
+        cpu_waitstates = (!(dev->regs[REG_RB7] & RB7_RAMWS) && (dev->regs[REG_RB7] & RB7_PAGEEN)) ? 1 : 2;
+    else
+        cpu_waitstates = 1;
+
+    cpu_update_waitstates();
+
+    switch (dev->regs[REG_RA2] & RA2_BCLK) {
+        case BCLK_AT:
+            bclk = 8000000;
+            break;
+        case BCLK_IN:
+            bclk = cpu_s->rspeed;
+            break;
+        case BCLK_IN2:
+        default:
+            bclk = cpu_s->rspeed / 2;
+            break;
+    }
+
+    cpu_set_isa_speed(bclk);
+}
+
+static void
 neat_write(uint16_t port, uint8_t val, void *priv)
 {
     neat_t  *dev = (neat_t *) priv;
@@ -905,8 +939,7 @@ neat_write(uint16_t port, uint8_t val, void *priv)
                 case REG_RA0:
                     val &= mask;
                     *reg = (*reg & ~mask) | val | (RA0_REV_ID << RA0_REV_SH);
-                    if (dev->dell220)
-                        cpu_dynamic_switch((val & RA0_PROCCLK) ? cpu : dev->slow_cpu);
+                    neat_update_clocks(dev);
                     if ((xval & 0x20) && (val & 0x20))
                         outb(0x64, 0xfe);
 #if defined(ENABLE_NEAT_LOG) && (ENABLE_NEAT_LOG == 2)
@@ -925,6 +958,7 @@ neat_write(uint16_t port, uint8_t val, void *priv)
                 case REG_RA2:
                     val &= mask;
                     *reg = (*reg & ~mask) | val;
+                    neat_update_clocks(dev);
 #if defined(ENABLE_NEAT_LOG) && (ENABLE_NEAT_LOG == 2)
                     neat_log("NEAT: RA2=%02x(%02x)\n", val, *reg);
 #endif
@@ -1026,6 +1060,8 @@ neat_write(uint16_t port, uint8_t val, void *priv)
 
                     if ((xval & RB7_EMSEN) && (val & RB7_EMSEN))
                         ems_set_handlers(dev);
+
+                    neat_update_clocks(dev);
 
 #if defined(ENABLE_NEAT_LOG) && (ENABLE_NEAT_LOG == 2)
                     neat_log("NEAT: RB7=%02x(%02x)\n", val, *reg);
